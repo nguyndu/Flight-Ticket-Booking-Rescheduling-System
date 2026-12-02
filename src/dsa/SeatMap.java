@@ -42,6 +42,10 @@ public class SeatMap {
         return true;
     }
 
+    public boolean bookSeat(String code) {
+        return bookSeat(code, "BOOKED");
+    }
+
     /** Giải phóng ghế. true nếu thành công. */
     public boolean releaseSeat(String code) {
         Seat s = find(code);
