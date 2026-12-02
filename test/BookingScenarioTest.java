@@ -39,7 +39,8 @@ public class BookingScenarioTest {
 
         // ---- Business scenario on the small flight VN101 (2x3 = 6 seats)
         FlightService fs = new FlightService();
-        BookingService bs = new BookingService(fs);
+        fs.loadDemoFlights();
+        BookingService bs = new BookingService(fs::findFlightById);
         Passenger[] ps = new Passenger[8];
         for (int i = 0; i < 8; i++) ps[i] = bs.registerPassenger("Khach" + (i + 1), "09000" + i);
         check("registerPassenger returns the same object for the same phone", bs.registerPassenger("Khac", "090000") == ps[0]);
