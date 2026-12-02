@@ -40,6 +40,10 @@ public class FlightService {
         return new ArrayList<>(flightList);
     }
 
+    public Flight getFlightById(String flightId) {
+        return findFlightById(flightId);
+    }
+
     public Map<String, Airport> getAirports() {
         return airports;
     }
