@@ -11,6 +11,9 @@ public class BookingAction {
 
     private final Type type;
     private final String ticketId;
+    // Id of the passenger who performed / is affected by this action. TV3's action listener uses it to append
+    // the action to the right passenger's HistoryDoublyLinkedList without looking the passenger up from the ticket.
+    private String passengerId;
     // State BEFORE the action (this is what Undo restores).
     private String oldFlightId, oldSeat;
     // State AFTER the action.
@@ -37,6 +40,11 @@ public class BookingAction {
     // Called when a waiting passenger is promoted. We keep BOTH the new ticket and the request taken from the heap,
     // because Undo needs both to reverse the promotion.
     public void setPromoted(Ticket t, WaitlistRequest r) { this.promotedTicket = t; this.promotedRequest = r; }
+
+    // Chainable setter (returns this) so it can be used inside the fluent expression that builds an action:
+    // new BookingAction(...).old(..).neu(..).setPassengerId(id)
+    public BookingAction setPassengerId(String passengerId) { this.passengerId = passengerId; return this; }
+    public String getPassengerId() { return passengerId; }
 
     public Type getType() { return type; }
     public String getTicketId() { return ticketId; }
