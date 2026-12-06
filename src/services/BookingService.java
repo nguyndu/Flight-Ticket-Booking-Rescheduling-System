@@ -87,6 +87,8 @@ public class BookingService {
      * Complexity: O(1) with a chosen seat; O(rows*cols) when auto-searching; O(log n) to push into the heap.
      */
     public Result bookTicket(Passenger passenger, String flightId, int seatClass, String preferredSeat) {
+        // Normalise the id ("  vn101 " -> "VN101") so the CustomHashMap keys (flights, seat maps, waitlists) always match.
+        flightId = normalizeFlightId(flightId);
         // Validate the input first, so a bad request never changes any state.
         if (passenger == null) return Result.fail("Missing passenger information.");
         if (seatClass < 1 || seatClass > 3) return Result.fail("Invalid seat class (1-3).");
@@ -103,13 +105,14 @@ public class BookingService {
         // Step 2a: a seat exists -> reserve it, create the ticket, store it and remember the action for Undo.
         if (seat != null) {
             // Mark the seat as taken in the grid (O(1)).
-            map.bookSeat(seat);
+            occupySeat(flightId, seat, passenger.getPassengerId());
             // Create the ticket with the next ticket id.
             Ticket t = newTicket(passenger, flightId, seat, seatClass);
             // Store it in the hash map so it can be found by id in O(1).
             tickets.put(t.getTicketId(), t);
             // Push an action so the user can Undo this booking.
-            record(new BookingAction(BookingAction.Type.BOOK, t.getTicketId()).neu(flightId, seat));
+            record(new BookingAction(BookingAction.Type.BOOK, t.getTicketId()).neu(flightId, seat)
+                    .setPassengerId(passenger.getPassengerId()));
             return Result.ok("Booking successful: " + t, t, null);
         }
         // A specific seat was requested but is taken: do NOT silently waitlist the passenger, report the error instead.
@@ -119,7 +122,8 @@ public class BookingService {
         WaitlistRequest req = new WaitlistRequest(passenger, flightId, seatClass);
         // Insert into this flight's min-heap: O(log n).
         waitlistOf(flightId).insert(req);
-        record(new BookingAction(BookingAction.Type.WAITLIST, req.getRequestId()).waitlist(req));
+        record(new BookingAction(BookingAction.Type.WAITLIST, req.getRequestId()).waitlist(req)
+                .setPassengerId(passenger.getPassengerId()));
         return Result.wait("Flight " + flightId + " is full. Added to the waitlist: " + req, req);
     }
 
@@ -130,6 +134,8 @@ public class BookingService {
      * extractMin() from the old flight's waitlist to immediately give the freed seat to the highest-priority passenger.
      */
     public Result rescheduleTicket(String ticketId, String newFlightId, String preferredSeat) {
+        // Same normalisation for the target flight (the old flight id is already normalised inside the ticket).
+        newFlightId = normalizeFlightId(newFlightId);
         // 1. O(1) lookup of the ticket in the hash map.
         Ticket t = tickets.get(ticketId == null ? "" : ticketId.trim());
         if (t == null) return Result.fail("Ticket not found: " + ticketId);
@@ -152,16 +158,17 @@ public class BookingService {
         // 3. Commit: reserve the new seat, free the old one, and update the same Ticket object.
         String oldFlight = t.getFlightId(), oldSeat = t.getSeatCode();
         // Reserve the new seat first...
-        newMap.bookSeat(newSeat);
+        occupySeat(newFlightId, newSeat, t.getPassenger().getPassengerId());
         // ...then free the old seat. This is the seat the waitlist can take.
-        getSeatMap(oldFlight).releaseSeat(oldSeat);
+        freeSeat(oldFlight, oldSeat);
         // Update the SAME Ticket object in place: the hash map already points to it, so no re-insertion is needed.
         t.setFlightId(newFlightId);
         t.setSeatCode(newSeat);
 
         // 4. Remember old/new seat so Undo can reverse this, then offer the freed seat to the waitlist.
-        BookingAction action = new BookingAction(BookingAction.Type.RESCHEDULE, ticketId)
-                .old(oldFlight, oldSeat).neu(newFlightId, newSeat);
+        BookingAction action = new BookingAction(BookingAction.Type.RESCHEDULE, t.getTicketId())
+                .old(oldFlight, oldSeat).neu(newFlightId, newSeat)
+                .setPassengerId(t.getPassenger().getPassengerId());
         // If someone is waiting on the OLD flight, they get the freed seat right now (also stored in the action).
         Ticket promoted = promoteFromWaitlist(oldFlight, oldSeat, action);
         // Push AFTER the promotion is known, so the action holds everything Undo needs.
@@ -183,10 +190,11 @@ public class BookingService {
         // Mark it cancelled. The object is kept inside the action so Undo can bring it back.
         t.setStatus(Ticket.Status.CANCELLED);
         // Free the seat so the next waiting passenger can use it.
-        getSeatMap(t.getFlightId()).releaseSeat(t.getSeatCode());
+        freeSeat(t.getFlightId(), t.getSeatCode());
 
         BookingAction action = new BookingAction(BookingAction.Type.CANCEL, t.getTicketId())
-                .old(t.getFlightId(), t.getSeatCode()).snapshot(t);
+                .old(t.getFlightId(), t.getSeatCode()).snapshot(t)
+                .setPassengerId(t.getPassenger().getPassengerId());
         Ticket promoted = promoteFromWaitlist(t.getFlightId(), t.getSeatCode(), action);
         // Same as in rescheduleTicket: record after the promotion is known.
         record(action);
@@ -209,7 +217,7 @@ public class BookingService {
             // Undo a booking: free the seat and delete the ticket.
             case BOOK -> {
                 // Free the seat that this booking had taken.
-                getSeatMap(a.getNewFlightId()).releaseSeat(a.getNewSeat());
+                freeSeat(a.getNewFlightId(), a.getNewSeat());
                 tickets.remove(a.getTicketId());
             }
             // Undo a waitlist entry: remove that request from the heap.
@@ -222,7 +230,7 @@ public class BookingService {
                 // The ticket object that the cancel had removed.
                 Ticket t = a.getTicketSnapshot();
                 // Occupy the seat again for the restored ticket.
-                getSeatMap(a.getOldFlightId()).bookSeat(a.getOldSeat());
+                occupySeat(a.getOldFlightId(), a.getOldSeat(), t.getPassenger().getPassengerId());
                 // Mark it active again.
                 t.setStatus(Ticket.Status.CONFIRMED);
                 tickets.put(t.getTicketId(), t);
@@ -235,9 +243,9 @@ public class BookingService {
                 // The ticket is still in the map (a reschedule never removes it).
                 Ticket t = tickets.get(a.getTicketId());
                 // Free the seat on the new flight.
-                getSeatMap(a.getNewFlightId()).releaseSeat(a.getNewSeat());
+                freeSeat(a.getNewFlightId(), a.getNewSeat());
                 // Take the old seat back.
-                getSeatMap(a.getOldFlightId()).bookSeat(a.getOldSeat());
+                occupySeat(a.getOldFlightId(), a.getOldSeat(), t.getPassenger().getPassengerId());
                 // Restore the old flight and seat on the same object.
                 t.setFlightId(a.getOldFlightId());
                 t.setSeatCode(a.getOldSeat());
@@ -257,6 +265,7 @@ public class BookingService {
 
     /** Waitlist of a flight, in priority order. */
     public List<WaitlistRequest> getWaitlist(String flightId) {
+        flightId = normalizeFlightId(flightId); // case/space-insensitive lookup
         // A flight nobody has waited on has no heap yet -> return an empty list.
         WaitlistMinHeap h = waitlists.get(flightId);
         return h == null ? new ArrayList<>() : h.toSortedList();
@@ -264,6 +273,7 @@ public class BookingService {
 
     /** Seat map of a flight (TV3 uses it to draw the seat grid). Created lazily from the flight's dimensions. */
     public SeatMap getSeatMap(String flightId) {
+        flightId = normalizeFlightId(flightId); // case/space-insensitive lookup
         // Lazy creation: build the grid from the flight's rows x cols the first time it is needed.
         SeatMap m = seatMaps.get(flightId);
         if (m == null) {
@@ -278,7 +288,8 @@ public class BookingService {
     /** Called by TV3 (FileService) when reloading tickets from tickets.csv. */
     public boolean restoreTicket(Ticket t) {
         // Occupy the seat again. If it is already taken, the CSV row is inconsistent, so refuse it.
-        if (!getSeatMap(t.getFlightId()).bookSeat(t.getSeatCode())) return false;
+        t.setFlightId(normalizeFlightId(t.getFlightId())); // ids read from a CSV file may have any case
+        if (!occupySeat(t.getFlightId(), t.getSeatCode(), t.getPassenger().getPassengerId())) return false;
         tickets.put(t.getTicketId(), t);
         // Keep the id counter ahead of loaded ids (if TK1005 was loaded, the next new ticket is TK1006).
         try { ticketCounter = Math.max(ticketCounter, Integer.parseInt(t.getTicketId().substring(2))); }
@@ -287,12 +298,34 @@ public class BookingService {
     }
 
     /** Called by TV3 (FileService) when reloading waitlist.csv. */
-    public void restoreWaitlist(WaitlistRequest r) { waitlistOf(r.getFlightId()).insert(r); }
+    public void restoreWaitlist(WaitlistRequest r) { waitlistOf(normalizeFlightId(r.getFlightId())).insert(r); }
 
     /** TV3 registers here to record into HistoryDoublyLinkedList whenever a new action happens. */
     public void addActionListener(Consumer<BookingAction> l) { listeners.add(l); }
 
     // ---------------------------------------------------------------- internals
+
+    /** "  vn101 " -> "VN101". Null becomes "" (which no flight has), so lookups simply fail instead of crashing. */
+    private static String normalizeFlightId(String flightId) {
+        return flightId == null ? "" : flightId.trim().toUpperCase();
+    }
+
+    /**
+     * Single place that takes a seat: marks it in the SeatMap WITH the passenger id (so Tab 3 can show who sits there)
+     * and decrements the Flight's free-seat counter (so Tab 1 shows the right number).
+     * The counter is changed only if the SeatMap really accepted the seat, so the two can never drift apart.
+     * @return false if the seat does not exist or is already taken
+     */
+    private boolean occupySeat(String flightId, String seat, String passengerId) {
+        if (!getSeatMap(flightId).bookSeat(seat, passengerId)) return false;
+        flights.findFlight(flightId).occupySeat();
+        return true;
+    }
+
+    /** Mirror of occupySeat: frees the seat in the SeatMap and gives it back to the Flight's free-seat counter. */
+    private void freeSeat(String flightId, String seat) {
+        if (getSeatMap(flightId).releaseSeat(seat)) flights.findFlight(flightId).releaseSeat();
+    }
 
     // Get-or-create helper: a flight's heap is created the first time somebody has to wait.
     private WaitlistMinHeap waitlistOf(String flightId) {
@@ -321,7 +354,7 @@ public class BookingService {
         // extractMin = highest priority (best class, then earliest registration): O(log n).
         WaitlistRequest req = heap.extractMin();
         // The freed seat is taken immediately by the promoted passenger.
-        getSeatMap(flightId).bookSeat(freedSeat);
+        occupySeat(flightId, freedSeat, req.getPassenger().getPassengerId());
         // Create a real ticket for the promoted passenger, keeping the class they asked for.
         Ticket t = newTicket(req.getPassenger(), flightId, freedSeat, req.getSeatClass());
         tickets.put(t.getTicketId(), t);
@@ -335,7 +368,7 @@ public class BookingService {
         Ticket p = a.getPromotedTicket();
         // No promotion happened in this action, nothing to revert.
         if (p == null) return;
-        getSeatMap(p.getFlightId()).releaseSeat(p.getSeatCode());
+        freeSeat(p.getFlightId(), p.getSeatCode());
         tickets.remove(p.getTicketId());
         // Re-insert the SAME request object: its score is unchanged, so it goes back to its original place in the queue.
         waitlistOf(p.getFlightId()).insert(a.getPromotedRequest());
