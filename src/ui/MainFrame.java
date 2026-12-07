@@ -10,19 +10,30 @@ public class MainFrame extends JFrame {
     private final JTabbedPane tabs = new JTabbedPane();
 
     public MainFrame() {
-        super("Hệ thống Đặt & Đổi vé máy bay (DSA)");
+        super("Flight Ticket Booking & Rescheduling System (DSA)");
         setDefaultCloseOperation(EXIT_ON_CLOSE);
-        setSize(1000, 650);
+        setSize(1050, 680);
         setLocationRelativeTo(null);
 
         FlightService flightService = new FlightService();
         flightService.loadDemoFlights();
         BookingService bookingService = new BookingService(flightService::findFlightById);
 
-        tabs.addTab("Tab 1 - Tìm chuyến bay", new JPanel());
-        tabs.addTab("Tab 2 - Đặt & Đổi vé", new BookingPanel(bookingService, flightService::getAllFlights));
-        tabs.addTab("Tab 3 - Sơ đồ ghế", new JPanel());
+        FlightSearchPanel searchPanel = new FlightSearchPanel(flightService);
+        BookingPanel bookingPanel = new BookingPanel(bookingService, flightService::getAllFlights);
+
+        tabs.addTab("Tab 1 - Flight Search", searchPanel);
+        tabs.addTab("Tab 2 - Booking & Rescheduling", bookingPanel);
+        tabs.addTab("Tab 3 - Seat Map & History", new JPanel());
         tabs.addTab("Tab 4 - Benchmark", new JPanel());
+        tabs.addChangeListener(e -> {
+            if (tabs.getSelectedIndex() == 0) {
+                searchPanel.refreshView();
+            } else if (tabs.getSelectedIndex() == 1) {
+                bookingPanel.refreshAll();
+            }
+        });
+
         add(tabs, BorderLayout.CENTER);
     }
 
