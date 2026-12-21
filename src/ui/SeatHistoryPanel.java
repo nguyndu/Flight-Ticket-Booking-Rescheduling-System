@@ -18,8 +18,8 @@ import java.util.List;
 import java.util.function.Supplier;
 
 /**
- * Tab 3: sơ đồ ghế của một chuyến (Xanh = trống, Đỏ = đã đặt kèm passengerId)
- * và khung duyệt tiến/lùi lịch sử giao dịch của hành khách (HistoryDoublyLinkedList).
+ * Tab 3: Flight seat map (Green = Available, Red = Booked with passengerId)
+ * and passenger transaction history navigator (HistoryDoublyLinkedList).
  */
 @SuppressWarnings("serial")
 public class SeatHistoryPanel extends JPanel {
@@ -38,17 +38,19 @@ public class SeatHistoryPanel extends JPanel {
     private final JLabel headerLabel = new JLabel(" ");
     private final JLabel positionLabel = new JLabel(" ");
     private final JTextArea detailArea = new JTextArea(8, 28);
-    private final JButton firstBtn = new JButton("|<  Đầu"), prevBtn = new JButton("<  Trước"),
-            nextBtn = new JButton("Sau  >"), lastBtn = new JButton("Cuối  >|");
+    private final JButton firstBtn = new JButton("|< First"), prevBtn = new JButton("< Prev"),
+            nextBtn = new JButton("Next >"), lastBtn = new JButton("Last >|");
 
-    private HistoryDoublyLinkedList current;   // lịch sử đang xem
-    private Node cursor;                       // giao dịch đang hiển thị
-    private boolean updating;                  // chặn listener khi đang nạp lại combo box
+    private HistoryDoublyLinkedList current;
+    private Node cursor;
+    private boolean updating;
 
     private static class FlightItem {
         final Flight f;
         FlightItem(Flight f) { this.f = f; }
-        @Override public String toString() { return f.getFlightId() + "  " + f.getOrigin().getCode() + " → " + f.getDestination().getCode(); }
+        @Override public String toString() {
+            return f.getFlightId() + "  " + f.getOrigin().getCode() + " -> " + f.getDestination().getCode();
+        }
     }
 
     private static class PassengerItem {
@@ -65,24 +67,21 @@ public class SeatHistoryPanel extends JPanel {
         setLayout(new BorderLayout(8, 8));
         setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
-        // --- phần trên: chọn chuyến + chú thích
         JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-        top.add(new JLabel("Chuyến bay:"));
+        top.add(new JLabel("Flight:"));
         top.add(flightBox);
         top.add(summaryLabel);
-        top.add(legend(FREE, "Trống"));
-        top.add(legend(TAKEN, "Đã đặt (kèm passengerId)"));
+        top.add(legend(FREE, "Available"));
+        top.add(legend(TAKEN, "Booked (with passengerId)"));
         add(top, BorderLayout.NORTH);
 
-        // --- trái: lưới ghế
         JScrollPane seatScroll = new JScrollPane(gridPanel);
-        seatScroll.setBorder(BorderFactory.createTitledBorder("Sơ đồ ghế"));
+        seatScroll.setBorder(BorderFactory.createTitledBorder("Seat Map"));
 
-        // --- phải: lịch sử hành khách
         JPanel hist = new JPanel(new BorderLayout(6, 6));
-        hist.setBorder(BorderFactory.createTitledBorder("Lịch sử giao dịch của hành khách"));
+        hist.setBorder(BorderFactory.createTitledBorder("Passenger Transaction History"));
         JPanel pick = new JPanel(new BorderLayout(6, 0));
-        pick.add(new JLabel("Hành khách:"), BorderLayout.WEST);
+        pick.add(new JLabel("Passenger:"), BorderLayout.WEST);
         pick.add(passengerBox, BorderLayout.CENTER);
         JPanel head = new JPanel(new GridLayout(3, 1));
         head.add(pick);
@@ -101,13 +100,12 @@ public class SeatHistoryPanel extends JPanel {
         split.setResizeWeight(0.62);
         add(split, BorderLayout.CENTER);
 
-        // --- sự kiện
         flightBox.addActionListener(e -> { if (!updating) drawSeats(); });
         passengerBox.addActionListener(e -> { if (!updating) selectPassenger(); });
         firstBtn.addActionListener(e -> move(current == null ? null : current.head()));
         lastBtn.addActionListener(e -> move(current == null ? null : current.tail()));
-        prevBtn.addActionListener(e -> move(cursor == null ? null : cursor.getPrev()));   // duyệt lùi: prev
-        nextBtn.addActionListener(e -> move(cursor == null ? null : cursor.getNext()));   // duyệt tiến: next
+        prevBtn.addActionListener(e -> move(cursor == null ? null : cursor.getPrev()));
+        nextBtn.addActionListener(e -> move(cursor == null ? null : cursor.getNext()));
 
         refresh();
     }
@@ -122,11 +120,8 @@ public class SeatHistoryPanel extends JPanel {
         return l;
     }
 
-    // ------------------------------------------------------------ làm mới (MainFrame gọi khi chuyển tab)
-
-    /** Nạp lại danh sách chuyến, sơ đồ ghế và danh sách hành khách từ dữ liệu hiện tại. */
     public void refresh() {
-        history.sync();   // gỡ khỏi lịch sử các giao dịch đã bị Undo
+        history.sync();
         updating = true;
         try {
             String keepFlight = flightBox.getSelectedItem() == null ? null : ((FlightItem) flightBox.getSelectedItem()).f.getFlightId();
@@ -155,24 +150,21 @@ public class SeatHistoryPanel extends JPanel {
         selectPassenger();
     }
 
-    // ------------------------------------------------------------ sơ đồ ghế
-
     private void drawSeats() {
         gridPanel.removeAll();
         FlightItem fi = (FlightItem) flightBox.getSelectedItem();
         if (fi == null) {
-            summaryLabel.setText("Chưa có chuyến bay.");
+            summaryLabel.setText("No flights available.");
         } else {
             SeatMap map = booking.getSeatMap(fi.f.getFlightId());
-            summaryLabel.setText("Ghế trống: " + map.getAvailableCount() + "/" + (map.getRows() * map.getCols()) + "   ");
+            summaryLabel.setText("Available: " + map.getAvailableCount() + "/" + (map.getRows() * map.getCols()) + "   ");
 
-            // seatCode -> vé của chuyến này, để hiện tên trong tooltip (O(số vé), tính một lần mỗi lần vẽ).
             CustomHashMap<String, Ticket> bySeat = new CustomHashMap<>();
             for (Ticket t : booking.getAllTickets())
                 if (t.getFlightId().equals(fi.f.getFlightId())) bySeat.put(t.getSeatCode(), t);
 
             boolean aisle = map.getCols() >= 4;
-            int aisleAfter = map.getCols() / 2;                    // lối đi giữa các cột
+            int aisleAfter = map.getCols() / 2;
             int gridCols = map.getCols() + (aisle ? 1 : 0);
             gridPanel.setLayout(new GridLayout(map.getRows(), gridCols, 4, 4));
             for (int r = 0; r < map.getRows(); r++) {
@@ -200,30 +192,27 @@ public class SeatHistoryPanel extends JPanel {
             b.setText("<html><center>" + s.getCode() + "<br><small>" + s.getPassengerId() + "</small></center></html>");
             Ticket t = bySeat.get(s.getCode());
             b.setToolTipText(t == null ? s.getCode() + " - " + s.getPassengerId()
-                    : s.getCode() + " - " + t.getPassenger() + " - vé " + t.getTicketId() + " - " + t.getClassName());
+                    : s.getCode() + " - " + t.getPassenger() + " - ticket " + t.getTicketId() + " - " + t.getClassName());
             b.addActionListener(e -> showPassenger(s.getPassengerId()));
         } else {
             b.setBackground(FREE);
             b.setText(s.getCode());
-            b.setToolTipText("Ghế " + s.getCode() + " - trống");
+            b.setToolTipText("Seat " + s.getCode() + " - Available");
         }
         return b;
     }
 
-    // ------------------------------------------------------------ lịch sử
-
-    /** Bấm vào ghế đỏ: chọn hành khách ngồi đó trong khung lịch sử. */
     private void showPassenger(String passengerId) {
         for (int i = 0; i < passengerBox.getItemCount(); i++) {
             if (passengerBox.getItemAt(i).id.equals(passengerId)) {
-                passengerBox.setSelectedIndex(i);   // kích hoạt selectPassenger()
+                passengerBox.setSelectedIndex(i);
                 return;
             }
         }
         current = null;
         cursor = null;
-        headerLabel.setText("Hành khách: " + passengerId);
-        positionLabel.setText("Chưa có lịch sử (vé được nạp từ CSV)");
+        headerLabel.setText("Passenger: " + passengerId);
+        positionLabel.setText("No session history (ticket restored from CSV)");
         detailArea.setText("");
         updateButtons();
     }
@@ -236,26 +225,26 @@ public class SeatHistoryPanel extends JPanel {
         if (list == null || list.isEmpty()) {
             current = null;
             cursor = null;
-            headerLabel.setText(it == null ? "Chưa có hành khách nào có giao dịch." : "Hành khách: " + it.id);
+            headerLabel.setText(it == null ? "No passenger transactions recorded yet." : "Passenger: " + it.id);
             positionLabel.setText(" ");
             detailArea.setText("");
             updateButtons();
             return;
         }
-        move(keep != null ? keep : list.tail());   // mặc định hiện giao dịch mới nhất
+        move(keep != null ? keep : list.tail());
     }
 
     private void move(Node n) {
         if (n == null) return;
         cursor = n;
         int pos = 1;
-        for (Node p = n.getPrev(); p != null; p = p.getPrev()) pos++;   // vị trí = số nút đứng trước + 1
-        headerLabel.setText("Hành khách: " + current.getPassengerId()
+        for (Node p = n.getPrev(); p != null; p = p.getPrev()) pos++;
+        headerLabel.setText("Passenger: " + current.getPassengerId()
                 + (current.getPassengerName() == null ? "" : " - " + current.getPassengerName()));
-        positionLabel.setText("Giao dịch " + pos + " / " + current.size());
+        positionLabel.setText("Transaction " + pos + " / " + current.size());
         HistoryDoublyLinkedList.Entry e = n.getEntry();
-        detailArea.setText("Thời gian: " + new SimpleDateFormat("dd/MM/yyyy HH:mm:ss").format(new Date(e.getTimestamp()))
-                + "\nLoại: " + e.getType() + "\nMã: " + e.getReference() + "\n\n" + e.getDescription());
+        detailArea.setText("Time: " + new SimpleDateFormat("dd/MM/yyyy HH:mm:ss").format(new Date(e.getTimestamp()))
+                + "\nType: " + e.getType() + "\nReference: " + e.getReference() + "\n\n" + e.getDescription());
         detailArea.setCaretPosition(0);
         updateButtons();
     }
