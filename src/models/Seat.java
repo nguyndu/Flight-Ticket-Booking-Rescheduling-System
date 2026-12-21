@@ -5,7 +5,7 @@ public class Seat {
     private final int row;      // 0-based
     private final int col;      // 0-based
     private boolean booked;
-    private String passengerId; // null nếu ghế trống
+    private String passengerId; // null if available
 
     public Seat(String code, int row, int col) {
         this.code = code;
@@ -24,6 +24,6 @@ public class Seat {
 
     @Override
     public String toString() {
-        return code + (booked ? " [Đã đặt: " + passengerId + "]" : " [Trống]");
+        return code + (booked ? " [Booked: " + passengerId + "]" : " [Available]");
     }
-}
+}   
