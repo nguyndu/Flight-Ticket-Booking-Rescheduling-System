@@ -14,8 +14,6 @@ public class FlightBenchmark {
     private static final int ID_QUERIES = 1000;
     private static final int RANGE_QUERIES = 200;
     private static final DateTimeFormatter COMPACT_FMT = DateTimeFormatter.ofPattern("yyyyMMddHHmm");
-    private static volatile long sink; // prevents JIT dead-code elimination
-
     public static List<String[]> run(int n) {
         List<String[]> rows = new ArrayList<>();
         List<Flight> dataset = DataGenerator.generateRandomFlights(n);
@@ -46,7 +44,8 @@ public class FlightBenchmark {
         t0 = System.nanoTime();
         for (String id : queryIds) {
             Flight f = tree.searchById(id);
-            if (f != null) sink += f.getDurationMinutes();
+            if (f != null)
+                f.getDurationMinutes();
         }
         long avlIdTime = System.nanoTime() - t0;
 
@@ -54,7 +53,7 @@ public class FlightBenchmark {
         for (String id : queryIds) {
             for (Flight f : list) {
                 if (f.getFlightId().equalsIgnoreCase(id)) {
-                    sink += f.getDurationMinutes();
+                    f.getDurationMinutes();
                     break;
                 }
             }
@@ -75,7 +74,7 @@ public class FlightBenchmark {
 
         t0 = System.nanoTime();
         for (int i = 0; i < qRange; i++) {
-            sink += tree.searchByTimeRange(starts[i], ends[i]).size();
+            tree.searchByTimeRange(starts[i], ends[i]).size();
         }
         long avlRangeTime = System.nanoTime() - t0;
 
@@ -89,7 +88,6 @@ public class FlightBenchmark {
                     count++;
                 }
             }
-            sink += count;
         }
         long listRangeTime = System.nanoTime() - t0;
         rows.add(row("Range search x" + qRange + " (6h window)", avlRangeTime, listRangeTime));

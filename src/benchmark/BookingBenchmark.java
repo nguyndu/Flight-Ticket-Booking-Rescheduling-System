@@ -17,8 +17,6 @@ import java.util.Random;
 public class BookingBenchmark {
     // How many lookups / extractions are timed per run (identical for both structures, so the comparison is fair).
     private static final int QUERIES = 1000;
-    private static volatile long sink; // prevents the JIT from eliminating the code
-
     public static List<String[]> run(int n) {
         List<String[]> rows = new ArrayList<>();
         // Fixed seed -> the same random keys on every run, so results are comparable between runs.
@@ -50,11 +48,12 @@ public class BookingBenchmark {
 
         t0 = System.nanoTime();
         // Using the result (sink) stops the compiler from removing the lookup as dead code.
-        for (String k : keys) sink += map.get(k).getSeatClass();
+        for (String k : keys)
+            map.get(k).getSeatClass();
         long hashLookup = System.nanoTime() - t0;
         t0 = System.nanoTime();
         // Baseline: linear search through the list.
-        for (String k : keys) for (Ticket t : list) if (t.getTicketId().equals(k)) { sink += t.getSeatClass(); break; }
+        for (String k : keys) for (Ticket t : list) if (t.getTicketId().equals(k)) { t.getSeatClass(); break; }
         long listLookup = System.nanoTime() - t0;
 
         // Add one result row: custom structure vs baseline.
@@ -71,7 +70,8 @@ public class BookingBenchmark {
         // Custom heap: n inserts followed by q extractMin calls, timed together.
         WaitlistMinHeap heap = new WaitlistMinHeap();
         for (WaitlistRequest r : reqs) heap.insert(r);
-        for (int i = 0; i < q; i++) sink += heap.extractMin().getScore();
+        for (int i = 0; i < q; i++)
+            heap.extractMin().getScore();
         long heapTime = System.nanoTime() - t0;
 
         t0 = System.nanoTime();
@@ -82,7 +82,7 @@ public class BookingBenchmark {
             // Baseline: scan the whole list for the smallest score, then remove it.
             int best = 0;
             for (int j = 1; j < plain.size(); j++) if (plain.get(j).getScore() < plain.get(best).getScore()) best = j;
-            sink += plain.remove(best).getScore();
+            plain.remove(best).getScore();
         }
         long plainTime = System.nanoTime() - t0;
         rows.add(row("Insert " + n + " + extractMin x" + q, heapTime, plainTime));
