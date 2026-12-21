@@ -2,16 +2,19 @@ package dsa;
 
 import models.Seat;
 
+/**
+ * 2D array seat map (rows x cols) providing O(1) lookup, booking, release, and available-seat count.
+ */
 public class SeatMap {
     private final Seat[][] seats;
     private final int rows;
     private final int cols;
-    // Số ghế còn trống, cập nhật tại chỗ khi đặt/giải phóng ghế nên getAvailableCount() là O(1).
+    // Updated in place on book/release so getAvailableCount() runs in O(1).
     private int availableCount;
 
     public SeatMap(int rows, int cols) {
         if (rows <= 0 || cols <= 0 || cols > 26)
-            throw new IllegalArgumentException("rows > 0 và 1 <= cols <= 26");
+            throw new IllegalArgumentException("Invalid seat map dimensions: rows > 0 and 1 <= cols <= 26");
         this.rows = rows;
         this.cols = cols;
         this.seats = new Seat[rows][cols];
@@ -50,7 +53,7 @@ public class SeatMap {
         return bookSeat(code, "BOOKED");
     }
 
-    /** Giải phóng ghế. true nếu thành công. */
+    /** Releases a booked seat. Returns true if successful. */
     public boolean releaseSeat(String code) {
         Seat s = find(code);
         if (s == null || !s.isBooked()) return false;
@@ -60,17 +63,16 @@ public class SeatMap {
     }
 
     /**
-     * Ghế ở hàng row, cột col (đều tính từ 0, khớp Seat.getRow()/getCol()). Tab 3 dùng để đọc trạng thái
-     * và passengerId của từng ô. Trả về null nếu toạ độ nằm ngoài sơ đồ. O(1).
+     * Returns the Seat at 0-based (row, col), or null if out of bounds. O(1).
      */
     public Seat getSeat(int row, int col) {
         if (row < 0 || row >= rows || col < 0 || col >= cols) return null;
         return seats[row][col];
     }
 
-    /** Số ghế còn trống của chuyến bay. O(1). */
+    /** Returns the number of available seats on this flight. O(1). */
     public int getAvailableCount() { return availableCount; }
 
     public int getRows() { return rows; }
     public int getCols() { return cols; }
-}
+}   
