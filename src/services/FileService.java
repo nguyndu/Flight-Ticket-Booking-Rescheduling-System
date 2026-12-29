@@ -19,14 +19,15 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Đọc / ghi dữ liệu ra 3 tệp CSV (UTF-8) trong một thư mục:
- *   flights.csv   chuyến bay (kèm sân bay đi/đến và kích thước sơ đồ ghế)
- *   tickets.csv   vé đang hiệu lực            (Ticket.toCsvLine())
- *   waitlist.csv  yêu cầu trong danh sách chờ (WaitlistRequest.toCsvLine())
+ * Reads/writes system state to 3 UTF-8 CSV files inside a directory:
+ *   flights.csv   flights (including origin/destination airports and seat-map dimensions)
+ *   tickets.csv   active tickets            (Ticket.toCsvLine())
+ *   waitlist.csv  waitlist priority entries (WaitlistRequest.toCsvLine())
  *
- * Nạp dữ liệu dùng BookingService.restoreTicket(...) / restoreWaitlist(...) nên sơ đồ ghế, bộ đếm ghế trống của
- * chuyến bay, bộ đếm mã vé và hàng đợi ưu tiên được dựng lại đúng. Nên nạp vào FlightService + BookingService MỚI.
- * Dòng lỗi không làm hỏng cả tệp: bị bỏ qua và ghi vào LoadReport.warnings.
+ * Loading uses BookingService.restoreTicket(...) / restoreWaitlist(...) so seat maps,
+ * available seat counters, ticket ID counters, and priority queues are reconstructed accurately.
+ * Load into FRESH FlightService + BookingService instances.
+ * Malformed rows do not abort the file: they are skipped and recorded in LoadReport.warnings.
  */
 public final class FileService {
     public static final String FLIGHTS_FILE = "flights.csv";
@@ -38,12 +39,12 @@ public final class FileService {
     private static final String TICKETS_HEADER = "ticketId,passengerId,name,phone,flightId,seat,class,status";
     private static final String WAITLIST_HEADER = "requestId,passengerId,name,phone,flightId,class,sequence";
 
-    /** Dựng lại id hành khách theo thứ tự P1, P2, ...; không điền khoảng trống quá lớn (tệp hỏng). */
+    /** Rebuilds passenger IDs sequentially as P1, P2, ...; skips filling overly large gaps (corrupted files). */
     private static final int MAX_PASSENGER_ID_GAP = 100_000;
 
     private FileService() { }
 
-    // ================================================================== báo cáo
+    // ================================================================== Reports
 
     public static final class SaveReport {
         public final Path dir;
@@ -58,14 +59,14 @@ public final class FileService {
         public final List<String> warnings = new ArrayList<>();
         public boolean hasFlights() { return flights > 0; }
         @Override public String toString() {
-            return flights + " chuyến bay, " + tickets + " vé, " + waitlist + " yêu cầu chờ"
-                    + (warnings.isEmpty() ? "" : " (" + warnings.size() + " dòng bị bỏ qua)");
+            return flights + " flight(s), " + tickets + " ticket(s), " + waitlist + " waitlist request(s)"
+                    + (warnings.isEmpty() ? "" : " (" + warnings.size() + " row(s) skipped)");
         }
     }
 
-    // ================================================================== ghi
+    // ================================================================== Save
 
-    /** Ghi flights.csv, tickets.csv, waitlist.csv vào dir (tự tạo thư mục nếu chưa có). */
+    /** Writes flights.csv, tickets.csv, and waitlist.csv into dir (creates the directory if needed). */
     public static SaveReport save(Path dir, FlightService flightService, BookingService booking) throws IOException {
         List<Flight> flights = flightService.getAllFlights();
 
@@ -80,7 +81,7 @@ public final class FileService {
                     String.valueOf(f.getBasePrice()), String.valueOf(f.getRows()), String.valueOf(f.getCols())));
         }
 
-        // Vé: sắp theo mã (TK1002 trước TK1010) để tệp ổn định giữa các lần lưu.
+        // Tickets: sorted by numeric ID (TK1002 before TK1010) for deterministic output across saves.
         List<Ticket> tickets = new ArrayList<>(booking.getAllTickets());
         FlightSorter.mergeSort(tickets, (a, b) -> {
             int c = Long.compare(numberOf(a.getTicketId()), numberOf(b.getTicketId()));
@@ -90,7 +91,7 @@ public final class FileService {
         ticketLines.add(TICKETS_HEADER);
         for (Ticket t : tickets) ticketLines.add(t.toCsvLine());
 
-        // Danh sách chờ: từng chuyến, theo thứ tự ưu tiên (getWaitlist trả về đã sắp).
+        // Waitlist: per flight, in priority order (getWaitlist returns sorted requests).
         List<String> waitLines = new ArrayList<>();
         waitLines.add(WAITLIST_HEADER);
         int waitCount = 0;
@@ -108,45 +109,45 @@ public final class FileService {
         return new SaveReport(dir, flights.size(), tickets.size(), waitCount);
     }
 
-    // ================================================================== đọc
+    // ================================================================== Load
 
     /**
-     * Đọc 3 tệp trong dir và nạp vào flightService / booking.
-     * flights.csv là bắt buộc (thiếu -> IOException); tickets.csv và waitlist.csv thiếu thì coi như rỗng.
+     * Reads the 3 CSV files in dir and populates flightService / booking.
+     * flights.csv is required (missing -> IOException); missing tickets.csv or waitlist.csv are treated as empty.
      */
     public static LoadReport load(Path dir, FlightService flightService, BookingService booking) throws IOException {
         LoadReport rep = new LoadReport();
         loadFlights(dir.resolve(FLIGHTS_FILE), flightService, rep);
 
-        // Bước 1: đọc thô vé và yêu cầu chờ để biết có những hành khách nào.
+        // Step 1: Parse raw ticket and waitlist rows to collect all passengers.
         List<TicketRow> ticketRows = readTicketRows(dir.resolve(TICKETS_FILE), rep);
         List<WaitRow> waitRows = readWaitRows(dir.resolve(WAITLIST_FILE), rep);
 
-        // Bước 2: dựng lại hành khách với đúng passengerId cũ.
+        // Step 2: Rebuild passengers preserving their original passengerId values.
         Map<String, Passenger> passengers = rebuildPassengers(ticketRows, waitRows, booking, rep);
 
-        // Bước 3: nạp vé (restoreTicket đặt lại ghế, giảm bộ đếm ghế trống, nâng bộ đếm mã vé).
+        // Step 3: Restore tickets (restoreTicket books the seat, decrements free count, and updates ticket counter).
         Set<String> seenTickets = new HashSet<>();
         for (TicketRow r : ticketRows) {
-            if (!seenTickets.add(r.ticketId)) { rep.warnings.add(r.where + ": trùng mã vé " + r.ticketId); continue; }
+            if (!seenTickets.add(r.ticketId)) { rep.warnings.add(r.where + ": duplicate ticket ID " + r.ticketId); continue; }
             if (flightService.findFlightById(r.flightId) == null) {
-                rep.warnings.add(r.where + ": chuyến bay " + r.flightId + " không tồn tại"); continue;
+                rep.warnings.add(r.where + ": flight " + r.flightId + " does not exist"); continue;
             }
             Ticket t = new Ticket(r.ticketId, passengers.get(r.passengerId), r.flightId, r.seat, r.seatClass);
             try {
                 if (booking.restoreTicket(t)) rep.tickets++;
-                else rep.warnings.add(r.where + ": ghế " + r.seat + " của " + r.flightId + " đã có người hoặc không tồn tại");
+                else rep.warnings.add(r.where + ": seat " + r.seat + " on " + r.flightId + " is already booked or does not exist");
             } catch (RuntimeException e) {
                 rep.warnings.add(r.where + ": " + e.getMessage());
             }
         }
 
-        // Bước 4: nạp danh sách chờ (giữ nguyên sequence => giữ nguyên thứ tự ưu tiên ban đầu).
+        // Step 4: Restore waitlists (keeping original sequence preserves exact priority order).
         Set<String> seenReq = new HashSet<>();
         for (WaitRow r : waitRows) {
-            if (!seenReq.add(r.requestId)) { rep.warnings.add(r.where + ": trùng mã yêu cầu " + r.requestId); continue; }
+            if (!seenReq.add(r.requestId)) { rep.warnings.add(r.where + ": duplicate request ID " + r.requestId); continue; }
             if (flightService.findFlightById(r.flightId) == null) {
-                rep.warnings.add(r.where + ": chuyến bay " + r.flightId + " không tồn tại"); continue;
+                rep.warnings.add(r.where + ": flight " + r.flightId + " does not exist"); continue;
             }
             booking.restoreWaitlist(new WaitlistRequest(passengers.get(r.passengerId), r.flightId, r.seatClass, r.sequence));
             rep.waitlist++;
@@ -157,29 +158,29 @@ public final class FileService {
     // ---- flights.csv
 
     private static void loadFlights(Path file, FlightService flightService, LoadReport rep) throws IOException {
-        if (!Files.exists(file)) throw new IOException("Không tìm thấy " + file.getFileName() + " trong " + file.getParent());
+        if (!Files.exists(file)) throw new IOException("File not found: " + file.getFileName() + " in " + file.getParent());
         List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
         for (int i = 0; i < lines.size(); i++) {
             String line = clean(lines.get(i), i);
             if (line == null || line.startsWith("flightId,")) continue;
-            String where = FLIGHTS_FILE + " dòng " + (i + 1);
+            String where = FLIGHTS_FILE + " line " + (i + 1);
             try {
                 List<String> f = splitCsv(line);
-                if (f.size() != 12) throw new IllegalArgumentException("cần 12 cột, có " + f.size());
+                if (f.size() != 12) throw new IllegalArgumentException("expected 12 columns, found " + f.size());
                 long dep = Long.parseLong(f.get(7).trim());
-                Flight.parseTimestamp(dep);                       // kiểm tra định dạng yyyyMMddHHmm
+                Flight.parseTimestamp(dep);                       // validate yyyyMMddHHmm format
                 int duration = Integer.parseInt(f.get(8).trim());
                 double price = Double.parseDouble(f.get(9).trim());
                 int rows = Integer.parseInt(f.get(10).trim());
                 int cols = Integer.parseInt(f.get(11).trim());
-                if (duration <= 0 || price < 0) throw new IllegalArgumentException("thời lượng/giá không hợp lệ");
-                if (rows <= 0 || cols < 1 || cols > 26) throw new IllegalArgumentException("sơ đồ ghế không hợp lệ " + rows + "x" + cols);
+                if (duration <= 0 || price < 0) throw new IllegalArgumentException("invalid duration or price");
+                if (rows <= 0 || cols < 1 || cols > 26) throw new IllegalArgumentException("invalid seat layout " + rows + "x" + cols);
 
                 Airport origin = new Airport(f.get(1), f.get(2), f.get(3));
                 Airport dest = new Airport(f.get(4), f.get(5), f.get(6));
                 Flight flight = new Flight(f.get(0), origin, dest, dep, duration, price, rows, cols);
                 if (flightService.findFlightById(flight.getFlightId()) != null)
-                    throw new IllegalArgumentException("trùng mã chuyến " + flight.getFlightId());
+                    throw new IllegalArgumentException("duplicate flight ID " + flight.getFlightId());
                 flightService.addFlight(flight);
                 flightService.getAirports().putIfAbsent(origin.getCode(), origin);
                 flightService.getAirports().putIfAbsent(dest.getCode(), dest);
@@ -190,7 +191,7 @@ public final class FileService {
         }
     }
 
-    // ---- tickets.csv / waitlist.csv (định dạng của toCsvLine(), không có dấu nháy)
+    // ---- tickets.csv / waitlist.csv (matches toCsvLine() format without surrounding quotes)
 
     private static final class TicketRow {
         String where, ticketId, passengerId, name, phone, flightId, seat; int seatClass;
@@ -201,8 +202,8 @@ public final class FileService {
     }
 
     /**
-     * Cột đầu (id, passengerId) và các cột cuối có số lượng cố định; phần giữa là "tên,điện thoại".
-     * Neo từ cuối nên tên có dấu phẩy ("Nguyễn, Văn A") vẫn đọc đúng.
+     * Leading columns (id, passengerId) and trailing columns have fixed counts; the middle holds "name,phone".
+     * Anchoring from the right ensures names containing commas (e.g., "Nguyen, Van A") are parsed correctly.
      */
     private static List<TicketRow> readTicketRows(Path file, LoadReport rep) throws IOException {
         List<TicketRow> out = new ArrayList<>();
@@ -211,11 +212,11 @@ public final class FileService {
         for (int i = 0; i < lines.size(); i++) {
             String line = clean(lines.get(i), i);
             if (line == null || line.startsWith("ticketId,")) continue;
-            String where = TICKETS_FILE + " dòng " + (i + 1);
+            String where = TICKETS_FILE + " line " + (i + 1);
             try {
                 String[] f = line.split(",", -1);
                 int n = f.length;
-                if (n < 8) throw new IllegalArgumentException("cần ít nhất 8 cột, có " + n);
+                if (n < 8) throw new IllegalArgumentException("expected at least 8 columns, found " + n);
                 TicketRow r = new TicketRow();
                 r.where = where;
                 r.ticketId = f[0].trim();
@@ -226,9 +227,9 @@ public final class FileService {
                 r.seat = f[n - 3].trim().toUpperCase();
                 r.seatClass = Integer.parseInt(f[n - 2].trim());
                 String status = f[n - 1].trim();
-                if (r.ticketId.isEmpty() || r.passengerId.isEmpty()) throw new IllegalArgumentException("thiếu mã vé/hành khách");
-                if (r.seatClass < 1 || r.seatClass > 3) throw new IllegalArgumentException("hạng ghế phải là 1-3");
-                if (!status.equals(Ticket.Status.CONFIRMED.name())) continue;   // vé đã hủy: không khôi phục
+                if (r.ticketId.isEmpty() || r.passengerId.isEmpty()) throw new IllegalArgumentException("missing ticket ID or passenger ID");
+                if (r.seatClass < 1 || r.seatClass > 3) throw new IllegalArgumentException("seat class must be 1-3");
+                if (!status.equals(Ticket.Status.CONFIRMED.name())) continue;   // skip cancelled tickets
                 out.add(r);
             } catch (RuntimeException e) {
                 rep.warnings.add(where + ": " + e.getMessage());
@@ -244,11 +245,11 @@ public final class FileService {
         for (int i = 0; i < lines.size(); i++) {
             String line = clean(lines.get(i), i);
             if (line == null || line.startsWith("requestId,")) continue;
-            String where = WAITLIST_FILE + " dòng " + (i + 1);
+            String where = WAITLIST_FILE + " line " + (i + 1);
             try {
                 String[] f = line.split(",", -1);
                 int n = f.length;
-                if (n < 7) throw new IllegalArgumentException("cần ít nhất 7 cột, có " + n);
+                if (n < 7) throw new IllegalArgumentException("expected at least 7 columns, found " + n);
                 WaitRow r = new WaitRow();
                 r.where = where;
                 r.requestId = f[0].trim();
@@ -258,9 +259,9 @@ public final class FileService {
                 r.flightId = f[n - 3].trim().toUpperCase();
                 r.seatClass = Integer.parseInt(f[n - 2].trim());
                 r.sequence = Long.parseLong(f[n - 1].trim());
-                if (r.requestId.isEmpty() || r.passengerId.isEmpty()) throw new IllegalArgumentException("thiếu mã yêu cầu/hành khách");
-                if (r.seatClass < 1 || r.seatClass > 3) throw new IllegalArgumentException("hạng ghế phải là 1-3");
-                if (r.sequence <= 0) throw new IllegalArgumentException("sequence phải > 0");
+                if (r.requestId.isEmpty() || r.passengerId.isEmpty()) throw new IllegalArgumentException("missing request ID or passenger ID");
+                if (r.seatClass < 1 || r.seatClass > 3) throw new IllegalArgumentException("seat class must be 1-3");
+                if (r.sequence <= 0) throw new IllegalArgumentException("sequence must be > 0");
                 out.add(r);
             } catch (RuntimeException e) {
                 rep.warnings.add(where + ": " + e.getMessage());
@@ -270,9 +271,9 @@ public final class FileService {
     }
 
     /**
-     * BookingService chỉ có registerPassenger(name, phone) và tự cấp P1, P2, ... theo thứ tự gọi.
-     * Để mỗi người giữ ĐÚNG passengerId trong tệp (và người đặt mới sau này không trùng id), đăng ký theo thứ tự id
-     * tăng dần và đăng ký "chỗ giữ" cho các số bị thiếu. Việc này cũng giúp nhận ra lại khách cũ theo số điện thoại.
+     * BookingService only exposes registerPassenger(name, phone) and auto-assigns P1, P2, ... sequentially.
+     * To keep each passenger's exact passengerId from the CSV (and avoid future ID collisions), we register
+     * passengers in ascending ID order and fill missing slots with placeholders. This also keeps phone lookup intact.
      */
     private static Map<String, Passenger> rebuildPassengers(List<TicketRow> tickets, List<WaitRow> waits,
                                                             BookingService booking, LoadReport rep) {
@@ -287,45 +288,45 @@ public final class FileService {
         });
 
         Map<String, Passenger> result = new HashMap<>();
-        long counter = 0;   // số thứ tự lớn nhất mà BookingService đã cấp
+        long counter = 0;   // highest sequence number issued by BookingService so far
         for (String id : ids) {
             String[] nv = info.get(id);
             long want = id.matches("P\\d+") ? numberOf(id) : -1;
             if (want > 0 && want - counter - 1 <= MAX_PASSENGER_ID_GAP) {
                 while (counter < want - 1) {
                     counter++;
-                    booking.registerPassenger("(giữ chỗ)", "__reserved_" + counter);
+                    booking.registerPassenger("(reserved)", "__reserved_" + counter);
                 }
                 Passenger p = booking.registerPassenger(nv[0], nv[1]);
                 counter = Math.max(counter, numberOf(p.getPassengerId()));
                 if (!p.getPassengerId().equals(id))
-                    rep.warnings.add("Hành khách " + id + " trùng số điện thoại/tên với " + p.getPassengerId() + " nên được gộp.");
+                    rep.warnings.add("Passenger " + id + " shares phone/name with " + p.getPassengerId() + " and was merged.");
                 result.put(id, p);
             } else {
-                // Id không theo dạng P<số> (hoặc quá xa): giữ nguyên id từ tệp, không đi qua bộ đếm.
+                // Non-standard ID (not P<number>) or gap too large: preserve ID directly without advancing counter.
                 result.put(id, new Passenger(id, nv[0], nv[1]));
             }
         }
         return result;
     }
 
-    // ================================================================== tiện ích CSV
+    // ================================================================== CSV Utilities
 
-    /** Bỏ BOM ở dòng đầu, bỏ dòng trống và dòng chú thích '#'. Trả về null nếu dòng cần bỏ qua. */
+    /** Strips UTF-8 BOM on line 0 and ignores blank or '#' comment lines. Returns null if the line should be skipped. */
     private static String clean(String line, int index) {
-        if (index == 0 && line.startsWith("﻿")) line = line.substring(1);
+        if (index == 0 && line.startsWith("\uFEFF")) line = line.substring(1);
         String t = line.trim();
         return t.isEmpty() || t.startsWith("#") ? null : t;
     }
 
-    /** Đặt trong dấu nháy nếu giá trị chứa dấu phẩy, nháy kép hoặc xuống dòng. */
+    /** Wraps value in quotes if it contains a comma, double quote, or newline. */
     private static String esc(String s) {
         if (s == null) return "";
         if (s.indexOf(',') < 0 && s.indexOf('"') < 0 && s.indexOf('\n') < 0 && s.indexOf('\r') < 0) return s;
         return "\"" + s.replace("\"", "\"\"") + "\"";
     }
 
-    /** Tách một dòng CSV có hỗ trợ trường đặt trong dấu nháy kép. */
+    /** Splits a CSV line while respecting double-quoted fields. */
     static List<String> splitCsv(String line) {
         List<String> out = new ArrayList<>();
         StringBuilder sb = new StringBuilder();
@@ -345,7 +346,7 @@ public final class FileService {
         return out;
     }
 
-    /** Số trong mã ("TK1005" -> 1005, "P12" -> 12); Long.MAX_VALUE nếu không có số. */
+    /** Extracts the numeric part of an ID ("TK1005" -> 1005, "P12" -> 12); returns Long.MAX_VALUE if none. */
     private static long numberOf(String id) {
         try { return Long.parseLong(id.replaceAll("\\D", "")); }
         catch (NumberFormatException e) { return Long.MAX_VALUE; }
